@@ -7,28 +7,27 @@ Two primitives every write API eventually needs, done right and dependency-free:
 - **`withIdempotency`** — run an operation **at most once per key**. The Stripe `Idempotency-Key` pattern: networks retry, clients double-click, webhooks redeliver — and you still charge/send/create exactly once.
 - **`RateLimiter`** — a **sliding-window** rate limiter (smoother than fixed windows, no boundary bursts).
 
-Both run on a tiny pluggable async **Store**. An in-memory store is included; implement the same interface over Redis/Postgres for distributed use — nothing above the store changes.
+Both run on a tiny pluggable async **Store**. In-memory and Redis stores are included; implement the same interface over Postgres or anything else, and nothing above the store changes.
 
 - **Zero runtime dependencies.** TypeScript, ESM, fully typed.
 - **Deterministic + offline-testable.** Inject the clock; no real time or network needed in tests.
-- **Correctness-first.** The one operation that must be atomic lives in the store (a SETNX / Lua script in Redis) — not smeared across app code.
+- **Correctness-first.** The one operation that must be atomic lives in the store (a Lua script in Redis) — not smeared across app code.
 
 ---
 
 ## Install
 
 ```bash
-npm install github:Shailesh93602/idempotency-kit
+npm install @shailesh93602/idempotency-kit
 ```
-
-> Not on npm yet — the `idempotency-kit` name there belongs to an unrelated
-> package, so install from the repo. It builds itself on install (`prepare`),
-> and imports as `idempotency-kit`.
 
 ## Idempotency
 
 ```ts
-import { withIdempotency, MemoryIdempotencyStore } from "idempotency-kit";
+import {
+  withIdempotency,
+  MemoryIdempotencyStore,
+} from "@shailesh93602/idempotency-kit";
 
 const store = new MemoryIdempotencyStore(); // swap for a Redis-backed store in prod
 
@@ -51,6 +50,8 @@ await withIdempotency(key, fn, { store, waitRetries: 10, waitIntervalMs: 100 });
 ```
 
 - If `fn` **throws**, the claim is released so a later retry can run — a transient failure doesn't permanently poison the key.
+- If `fn` **succeeds but its result can't be saved** (Redis went down after the charge went through), the key is **not** released, because a retry would charge again. You get `IdempotencyResultNotStoredError` with the real result in `err.value`.
+- If the **process dies** while `fn` is running, the key stays in progress until its TTL ends (24 h by default). Nobody knows whether the work happened, so the kit doesn't guess. Check with the other system, then call `store.release(key)` if it is safe to run again.
 - Non-JSON results? Pass `serialize` / `deserialize`.
 
 ### Reject a key reused for a different request
@@ -62,7 +63,7 @@ import {
   withIdempotency,
   fingerprint,
   IdempotencyFingerprintMismatchError,
-} from "idempotency-kit";
+} from "@shailesh93602/idempotency-kit";
 
 try {
   await withIdempotency(key, () => psp.charge(req.body), {
@@ -84,7 +85,10 @@ try {
 ## Rate limiting
 
 ```ts
-import { RateLimiter, MemoryRateLimitStore } from "idempotency-kit";
+import {
+  RateLimiter,
+  MemoryRateLimitStore,
+} from "@shailesh93602/idempotency-kit";
 
 const limiter = new RateLimiter({
   store: new MemoryRateLimitStore(),
@@ -103,7 +107,31 @@ if (!allowed) {
 - **Rejected requests don't consume slots**, so a flood can't keep its own window full forever.
 - `check` returns `{ allowed, limit, remaining, resetAt, retryAfterMs }` — everything you need for `X-RateLimit-*` / `Retry-After` headers.
 
-## Bring your own store (Redis, Postgres, …)
+## Redis
+
+The Redis stores need only a function that runs a Lua script, so they work with the client you already have:
+
+```ts
+import {
+  RedisIdempotencyStore,
+  RedisRateLimitStore,
+} from "@shailesh93602/idempotency-kit";
+
+// ioredis
+const run = (script, keys, args) =>
+  redis.eval(script, keys.length, ...keys, ...args);
+
+// node-redis
+const run = (script, keys, args) =>
+  client.eval(script, { keys, arguments: args });
+
+const store = new RedisIdempotencyStore(run, 24 * 60 * 60 * 1000); // ttl in ms
+const limits = new RedisRateLimitStore(run);
+```
+
+Each step is one script on one key, so it is atomic. Every key gets an expiry. The rate limiter uses your app servers' clocks, so keep them in sync (NTP).
+
+## Bring your own store
 
 Implement the small interface and stay correct across instances:
 
@@ -127,7 +155,7 @@ Both in-memory stores bound their own memory: idempotency keys are unique per re
 
 ## Why these two together
 
-A reliable write endpoint needs both: idempotency so **correct** clients can safely retry, and rate limiting so **abusive** ones can't take you down. They're the patterns behind real payment integrations (Stripe/Razorpay idempotency keys), an inventory reservation engine's exactly-once guarantee, and a production per-IP API limiter.
+A reliable write endpoint needs both: idempotency so **correct** clients can safely retry, and rate limiting so **abusive** ones can't take you down.
 
 ## License
 
