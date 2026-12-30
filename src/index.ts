@@ -4,9 +4,8 @@
  * - withIdempotency: run an operation at most once per key (Stripe pattern).
  * - RateLimiter: sliding-window rate limiting.
  *
- * Both use a tiny pluggable async Store. In-memory stores are included; bring
- * your own Redis/Postgres implementation of the same interface for distributed
- * use.
+ * Both use a tiny pluggable async Store. In-memory and Redis stores are
+ * included; implement the same interface for anything else.
  */
 
 export type {
@@ -23,6 +22,7 @@ export {
   fingerprint,
   IdempotencyInProgressError,
   IdempotencyFingerprintMismatchError,
+  IdempotencyResultNotStoredError,
   type WithIdempotencyOptions,
   type IdempotentResult,
 } from "./idempotency.js";
@@ -37,3 +37,9 @@ export {
   MemoryIdempotencyStore,
   MemoryRateLimitStore,
 } from "./stores/memory.js";
+
+export {
+  RedisIdempotencyStore,
+  RedisRateLimitStore,
+  type RedisEval,
+} from "./stores/redis.js";

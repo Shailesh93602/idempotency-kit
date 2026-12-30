@@ -23,10 +23,8 @@ export interface RateLimitResult {
 
 /**
  * Sliding-window rate limiter — smoother than fixed windows (no burst at the
- * boundary). This is the shape of the per-IP limiter in EduScale and the kind
- * of quota guard you'd put in front of any write API. Counting/pruning is
- * atomic in the store, so swapping the in-memory store for a Redis Lua script
- * makes it correct across instances with no change here.
+ * boundary). Counting/pruning is atomic in the store, so swapping the in-memory
+ * store for the Redis one makes it correct across instances with no change here.
  */
 export class RateLimiter {
   private readonly now: Clock;

@@ -4,6 +4,7 @@ import {
   fingerprint,
   IdempotencyInProgressError,
   IdempotencyFingerprintMismatchError,
+  IdempotencyResultNotStoredError,
   MemoryIdempotencyStore,
 } from "../src/index.js";
 
@@ -71,6 +72,43 @@ describe("withIdempotency", () => {
       store,
     });
     expect(retry).toEqual({ value: "recovered", replayed: false });
+  });
+
+  it("does not run fn again when the result could not be saved", async () => {
+    const store = new MemoryIdempotencyStore();
+    const down = new Error("store down");
+    vi.spyOn(store, "complete").mockRejectedValue(down);
+    const charge = vi.fn(async () => "ch_1");
+
+    const err = await withIdempotency("k", charge, { store }).catch((e) => e);
+    expect(err).toBeInstanceOf(IdempotencyResultNotStoredError);
+    expect(err).toMatchObject({ value: "ch_1", cause: down });
+
+    await expect(withIdempotency("k", charge, { store })).rejects.toThrow(
+      IdempotencyInProgressError,
+    );
+    expect(charge).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not run fn again when the result cannot be serialized", async () => {
+    const store = new MemoryIdempotencyStore();
+    const fn = vi.fn(async () => 1n);
+    await expect(withIdempotency("k", fn, { store })).rejects.toThrow(
+      IdempotencyResultNotStoredError,
+    );
+    await expect(withIdempotency("k", fn, { store })).rejects.toThrow(
+      IdempotencyInProgressError,
+    );
+    expect(fn).toHaveBeenCalledTimes(1);
+  });
+
+  it("replays a function that returns nothing", async () => {
+    const store = new MemoryIdempotencyStore();
+    const send = vi.fn(async () => {});
+    await withIdempotency("k", send, { store });
+    const again = await withIdempotency("k", send, { store });
+    expect(again).toEqual({ value: undefined, replayed: true });
+    expect(send).toHaveBeenCalledTimes(1);
   });
 
   it("expires records after ttl so the key can be reused", async () => {

@@ -28,6 +28,25 @@ export class IdempotencyFingerprintMismatchError extends Error {
 }
 
 /**
+ * Thrown when `fn` succeeded but its result could not be saved. The work was
+ * done, so the key is NOT released: a retry must not run it again. `value` is
+ * the real result, `cause` is the store or serialize error.
+ */
+export class IdempotencyResultNotStoredError extends Error {
+  constructor(
+    public readonly key: string,
+    public readonly value: unknown,
+    cause: unknown,
+  ) {
+    super(
+      `The operation for idempotency key "${key}" succeeded, but its result could not be stored`,
+      { cause },
+    );
+    this.name = "IdempotencyResultNotStoredError";
+  }
+}
+
+/**
  * Canonical-JSON fingerprint of a request payload: object keys are sorted
  * recursively so `{a,b}` and `{b,a}` hash equal, then hashed (FNV-1a, mixed
  * with a second pass + length) to a short hex string. Stable across processes
@@ -133,21 +152,28 @@ export interface IdempotentResult<T> {
   replayed: boolean;
 }
 
+// JSON.stringify(undefined) is not a string, so a function that returns nothing
+// is stored as "", which is never valid JSON.
+const toJson = (v: unknown) => (v === undefined ? "" : JSON.stringify(v));
+const fromJson = (raw: string): unknown =>
+  raw === "" ? undefined : JSON.parse(raw);
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
  * Run `fn` at most once per `key`. The first call executes and stores the
  * result; later calls with the same key return the stored result without
  * re-running. This is the Stripe Idempotency-Key pattern — safe retries, no
- * double-charges/double-sends — and the same exactly-once idea behind a
- * reservation engine like Holdfast.
+ * double-charges/double-sends.
  *
  * Concurrency: two simultaneous calls race on store.claim(); exactly one wins
  * and runs `fn`. The loser either fails fast (default) or, with `waitRetries`,
  * polls until the winner's result is available.
  *
  * Failure: if `fn` throws, the claim is released so a later retry can run — a
- * transient error doesn't permanently poison the key.
+ * transient error doesn't permanently poison the key. If `fn` succeeds but the
+ * result can't be saved, the claim is kept and IdempotencyResultNotStoredError
+ * is thrown: releasing it would let a retry run the work twice.
  */
 export async function withIdempotency<T>(
   key: string,
@@ -155,8 +181,8 @@ export async function withIdempotency<T>(
   opts: WithIdempotencyOptions<T>,
 ): Promise<IdempotentResult<T>> {
   const now = opts.now ?? (() => Date.now());
-  const serialize = opts.serialize ?? ((v: T) => JSON.stringify(v));
-  const deserialize = opts.deserialize ?? ((r: string) => JSON.parse(r) as T);
+  const serialize = opts.serialize ?? toJson;
+  const deserialize = opts.deserialize ?? (fromJson as (raw: string) => T);
   const waitRetries = opts.waitRetries ?? 0;
   const waitIntervalMs = opts.waitIntervalMs ?? 100;
 
@@ -165,14 +191,19 @@ export async function withIdempotency<T>(
 
     if (existing === null) {
       // We own execution.
+      let value: T;
       try {
-        const value = await fn();
-        await opts.store.complete(key, serialize(value), now());
-        return { value, replayed: false };
+        value = await fn();
       } catch (err) {
         await opts.store.release(key);
         throw err;
       }
+      try {
+        await opts.store.complete(key, serialize(value), now());
+      } catch (err) {
+        throw new IdempotencyResultNotStoredError(key, value, err);
+      }
+      return { value, replayed: false };
     }
 
     // Same key, different request → loud failure, never a wrong replay.

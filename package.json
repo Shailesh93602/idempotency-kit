@@ -1,8 +1,8 @@
 {
   "name": "@shailesh93602/idempotency-kit",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
-  "description": "Make write endpoints retry-safe and abuse-resistant. Zero-dependency idempotency wrapper (the Stripe Idempotency-Key pattern) + sliding-window rate limiter, with a pluggable async store (in-memory included; bring your own Redis/Postgres). Runs offline, fully typed.",
+  "description": "Make write endpoints retry-safe and abuse-resistant. Zero-dependency idempotency wrapper (the Stripe Idempotency-Key pattern) and sliding-window rate limiter, with in-memory and Redis stores. Fully typed.",
   "keywords": [
     "idempotency",
     "idempotent",
@@ -12,7 +12,8 @@
     "retry",
     "stripe",
     "webhook",
-    "exactly-once"
+    "exactly-once",
+    "redis"
   ],
   "license": "MIT",
   "author": "Shailesh Chaudhari <shailesh93602@gmail.com>",
@@ -42,12 +43,22 @@
     "test:watch": "vitest",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "check": "npm run format:check && npm run typecheck && npm run test && npm run build"
+    "check": "npm run format:check && npm run typecheck && npm run test && npm run build",
+    "prepublishOnly": "npm run check"
   },
   "devDependencies": {
     "@types/node": "^22.10.5",
+    "ioredis": "^6.2.0",
     "prettier": "^3.4.2",
+    "redis": "^6.4.0",
     "typescript": "^5.7.2",
-    "vitest": "^3.2.7"
+    "vitest": "^5.1.2"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "sideEffects": false,
+  "publishConfig": {
+    "access": "public"
   }
 }
